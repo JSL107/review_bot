@@ -144,6 +144,7 @@ const parseConfig = (body: Record<string, unknown>): AppConfig => {
   return {
     provider: body.provider,
     fallback: bool(body.fallback, true),
+    sound: bool(body.sound, true),
     modelName: typeof body.modelName === 'string' ? body.modelName.trim() : '',
     sweepIntervalMin: intIn(body.sweepIntervalMin, '스윕 주기(분)', 1, 1440),
     harvestIntervalMin: intIn(body.harvestIntervalMin, '수확 주기(분)', 1, 1440),

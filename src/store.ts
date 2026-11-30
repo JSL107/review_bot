@@ -33,6 +33,8 @@ export interface AppConfig {
   provider: ModelProvider;
   // 고른 AI 가 실패하면 다른 AI 로 한 번 더 리뷰한다(제한 시간 초과는 제외).
   fallback: boolean;
+  // 리뷰가 끝나면 결과별 효과음을 낸다(macOS).
+  sound: boolean;
   // 비우면 provider 기본값.
   modelName: string;
   sweepIntervalMin: number;
@@ -135,6 +137,7 @@ export const defaultRepoConfig = (repo: string): RepoConfig => ({
 export const defaultConfig = (): AppConfig => ({
   provider: 'codex',
   fallback: true,
+  sound: true,
   modelName: '',
   sweepIntervalMin: 10,
   harvestIntervalMin: 30,
