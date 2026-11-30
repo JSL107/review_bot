@@ -10,7 +10,8 @@ import {
   renderLearnedConventions,
   selectLearningRows,
 } from './learning.js';
-import { parsePrReference } from './pr-reference.js';
+import { isIssueTarget } from './issue-runner.js';
+import { parseTargetReference } from './pr-reference.js';
 import { planPublication } from './publish.js';
 import {
   AppConfig,
@@ -103,6 +104,17 @@ const intIn = (value: unknown, name: string, min: number, max: number): number =
 const bool = (value: unknown, fallback: boolean): boolean =>
   typeof value === 'boolean' ? value : fallback;
 
+// issues 를 새로 켠 순간을 기록한다. 그보다 먼저 열린 issue 는 자동 정리 대상이 아니다.
+const parseIssueSettings = (
+  repo: string,
+  item: Record<string, unknown>,
+): Pick<RepoConfig, 'issues' | 'issuePublish' | 'issuesSince'> => {
+  const issues = bool(item.issues, false);
+  const previous = store.repoConfig(repo);
+  const since = previous.issues && previous.issuesSince ? previous.issuesSince : new Date().toISOString();
+  return { issues, issuePublish: bool(item.issuePublish, false), issuesSince: issues ? since : '' };
+};
+
 // 페이지가 보낸 설정을 그대로 믿지 않고 필드마다 다시 만든다.
 const parseConfig = (body: Record<string, unknown>): AppConfig => {
   if (body.provider !== 'codex' && body.provider !== 'claude') {
@@ -139,6 +151,7 @@ const parseConfig = (body: Record<string, unknown>): AppConfig => {
       learning: bool(item.learning, base.learning),
       rulesFiles,
       extraRules: typeof item.extraRules === 'string' ? item.extraRules.slice(0, 8000) : '',
+      ...parseIssueSettings(repo, item),
     };
   });
   return {
@@ -241,6 +254,7 @@ const buildState = async (): Promise<unknown> => {
       .sort((left, right) => right.rejected + right.accepted - (left.rejected + left.accepted)),
     avgReviewSec,
     reviews: recent.map((review) => ({ ...review, findings: findingsByReview.get(review.id) ?? [] })),
+    issueReviews: [...store.state.issueReviews].reverse().slice(0, RECENT_REVIEWS),
     // 학습 탭: 판정 대기와 기각 카드 전부(창 밖 포함 — 제외 토글을 위해).
     judgeQueue: findings.filter((finding) => finding.status === 'NEEDS_JUDGE'),
     rejected: findings.filter((finding) => finding.status === 'REJECTED').reverse(),
@@ -317,8 +331,14 @@ const route = async (request: IncomingMessage, response: ServerResponse): Promis
     return;
   }
   if (method === 'POST' && url.pathname === '/api/review') {
-    const ref = parsePrReference(typeof body.pr === 'string' ? body.pr : '');
+    const target = parseTargetReference(typeof body.pr === 'string' ? body.pr : '');
+    const ref = { repo: target.repo, number: target.number };
     const provider = body.provider === 'claude' || body.provider === 'codex' ? body.provider : undefined;
+    if (await isIssueTarget(target)) {
+      const queued = daemon.enqueue({ kind: 'issue-review', ref, trigger: 'manual', publish: body.publish === true, provider });
+      sendJson(response, 200, { queued, issue: true });
+      return;
+    }
     const queued = daemon.enqueue({
       kind: 'review',
       ref,
@@ -357,6 +377,24 @@ const route = async (request: IncomingMessage, response: ServerResponse): Promis
       throw new HttpError(409, '이미 게시한 리뷰입니다.');
     }
     sendJson(response, 200, { queued: daemon.enqueue({ kind: 'publish', reviewId: record.id }) });
+    return;
+  }
+
+  const issueMatch = /^\/api\/issue-reviews\/([\w-]+)\/(publish|rereview)$/.exec(url.pathname);
+  if (method === 'POST' && issueMatch) {
+    const record = store.issueReviewById(issueMatch[1]);
+    if (record === undefined) {
+      throw new HttpError(404, 'issue 정리를 찾을 수 없습니다.');
+    }
+    if (issueMatch[2] === 'rereview') {
+      const ref = { repo: record.repo, number: record.number };
+      sendJson(response, 200, { queued: daemon.enqueue({ kind: 'issue-review', ref, trigger: 'manual', publish: false }) });
+      return;
+    }
+    if (record.status !== 'done' || record.published !== undefined) {
+      throw new HttpError(409, '올릴 수 있는 issue 정리가 아닙니다.');
+    }
+    sendJson(response, 200, { queued: daemon.enqueue({ kind: 'issue-publish', id: record.id }) });
     return;
   }
 

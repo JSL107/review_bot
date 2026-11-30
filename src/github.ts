@@ -446,3 +446,91 @@ export const listTree = async (repo: string, ref: string): Promise<RepoTree> => 
     truncated: tree.truncated,
   };
 };
+
+export interface IssueDetail {
+  repo: string;
+  number: number;
+  title: string;
+  body: string;
+  authorLogin: string;
+  labels: string[];
+  state: string;
+  createdAt: string;
+}
+
+// GitHub 는 PR 도 issue 번호를 쓴다. owner/repo#123 이 어느 쪽인지 issues API 의 pull_request 필드로 가른다.
+export const isPullRequestNumber = async (ref: ParsedPrReference): Promise<boolean> => {
+  const raw = await runGh(['api', `repos/${ref.repo}/issues/${ref.number}`, '--jq', '.pull_request != null']);
+  return raw.trim() === 'true';
+};
+
+export const getIssue = async (ref: ParsedPrReference): Promise<IssueDetail> => {
+  const raw = await runGh([
+    'issue',
+    'view',
+    String(ref.number),
+    '--repo',
+    ref.repo,
+    '--json',
+    'number,title,body,author,labels,state,createdAt',
+  ]);
+  const view = JSON.parse(raw) as {
+    number: number;
+    title: string;
+    body: string;
+    author: { login: string } | null;
+    labels: { name: string }[];
+    state: string;
+    createdAt: string;
+  };
+  return {
+    repo: ref.repo,
+    number: view.number,
+    title: view.title,
+    body: view.body,
+    authorLogin: view.author?.login ?? '',
+    labels: view.labels.map((label) => label.name),
+    state: view.state,
+    createdAt: view.createdAt,
+  };
+};
+
+export interface IssueSummary {
+  number: number;
+  title: string;
+  state: string;
+  createdAt: string;
+}
+
+// 최근 생성 순. 중복 후보 목록과 새 issue 찾기에 쓴다.
+// since 를 주면 그 날짜(일 단위) 이후에 만든 issue 만 찾는다.
+export const listIssues = async (
+  repo: string,
+  state: 'open' | 'all',
+  limit: number,
+  since?: string,
+): Promise<IssueSummary[]> => {
+  const raw = await runGh([
+    'issue',
+    'list',
+    '--repo',
+    repo,
+    '--state',
+    state,
+    ...(since ? ['--search', `created:>=${since.slice(0, 10)}`] : []),
+    '--json',
+    'number,title,state,createdAt',
+    '--limit',
+    String(limit),
+  ]);
+  return JSON.parse(raw) as IssueSummary[];
+};
+
+export const createIssueComment = async (ref: ParsedPrReference, body: string): Promise<string> => {
+  const raw = await runGh(
+    ['api', '-X', 'POST', `repos/${ref.repo}/issues/${ref.number}/comments`, '--input', '-'],
+    JSON.stringify({ body }),
+  );
+  const created = JSON.parse(raw) as { html_url?: string };
+  return created.html_url ?? `https://github.com/${ref.repo}/issues/${ref.number}`;
+};

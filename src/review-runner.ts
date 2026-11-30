@@ -1,3 +1,4 @@
+import { loadCallerSites, renderCallerSites } from './callers.js';
 import { loadCompanionSpecs, renderCompanionSpecs } from './companion-tests.js';
 import { PROVIDER_LABEL, withFallback } from './fallback.js';
 import {
@@ -81,11 +82,13 @@ export const runReview = async ({
 
     const repoConfig = store.repoConfig(ref.repo);
     const warn = (message: string): void => store.log('warn', message);
-    const [rules, companionSpecs] = await Promise.all([
+    const [rules, companionSpecs, callerSites] = await Promise.all([
       loadRepoRules({ config: repoConfig, baseRef: detail.baseRef, warn }),
       loadCompanionSpecs({ detail, diff, warn }),
+      loadCallerSites({ detail, diff, warn }),
     ]);
     record.testsAttached = companionSpecs?.includedPaths.length ?? 0;
+    record.callersAttached = callerSites.length;
     const learned = repoConfig.learning
       ? renderLearnedConventions(selectLearningRows(store.state.findings, ref.repo))
       : { block: '', categories: [] };
@@ -96,7 +99,7 @@ export const runReview = async ({
       `AI 가 코드를 읽고 있어요.${rules.used.length > 0 ? ` 저장소 규칙(${rules.used.join(', ')})을 함께 봐요.` : ''}${learned.categories.length > 0 ? ' 전에 틀렸던 의견도 기억하고 있어요.' : ''}`,
     );
     // 규약은 diff 뒤에 붙인다 — "지적하지 말라" 류는 diff 를 다 읽은 뒤 마지막에 있어야 덜 묻힌다.
-    const prompt = buildReviewPrompt({ detail, diff, instruction }) + renderCompanionSpecs(companionSpecs) + rules.block + learned.block;
+    const prompt = buildReviewPrompt({ detail, diff, instruction }) + renderCompanionSpecs(companionSpecs) + renderCallerSites(callerSites) + rules.block + learned.block;
     // 호출과 해석을 한 시도로 묶는다 — 응답 형식이 깨진 것도 다른 AI 로 넘길 사유다.
     const outcome = await withFallback({
       primary: provider,

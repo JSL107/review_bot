@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 
 import { isSameOpinion } from './dedupe.js';
 import { ModelProvider } from './model.js';
+import { IssueReview } from './issue-review.js';
 import { PullRequestReview, ReviewFinding } from './review.type.js';
 
 // 이대리의 Postgres(agent_run · pr_review_finding) 자리. 한 프로세스(pnpm dev)와 단발 CLI 가 같이
@@ -27,6 +28,12 @@ export interface RepoConfig {
   rulesFiles: string[];
   // 손으로 적는 레포 규약 (이대리 SELF_REPO_CONVENTIONS 자리).
   extraRules: string;
+  // 상주 모드가 새 issue 를 정리할지.
+  issues: boolean;
+  // issue 정리 결과를 issue 에 바로 코멘트로 올릴지.
+  issuePublish: boolean;
+  // issues 를 켠 시각. 이보다 먼저 열린 issue 는 자동으로 정리하지 않는다 — 켜자마자 묵은 issue 에 코멘트가 몰리지 않게.
+  issuesSince: string;
 }
 
 export interface AppConfig {
@@ -65,12 +72,32 @@ export interface ReviewRecord {
   rulesUsed?: string[];
   // 함께 실은 기존 테스트 파일 수.
   testsAttached?: number;
+  // 함께 실은 호출부 수(diff 밖에서 바뀐 함수를 부르는 곳).
+  callersAttached?: number;
   learnedCategories?: string[];
   published?: { at: string; url: string; reviewId: number };
   // 새 의견이 없어 올리지 않았다(같은 PR 에 이미 올린 리뷰가 있을 때).
   nothingNew?: boolean;
   // 고른 AI 가 실패해 다른 AI 로 리뷰했다면 처음 고른 AI.
   fallbackFrom?: ModelProvider;
+}
+
+export interface IssueReviewRecord {
+  id: string;
+  repo: string;
+  number: number;
+  title: string;
+  trigger: ReviewTrigger;
+  modelUsed?: string;
+  fallbackFrom?: ModelProvider;
+  status: 'running' | 'done' | 'failed';
+  error?: string;
+  createdAt: string;
+  finishedAt?: string;
+  review?: IssueReview;
+  published?: { at: string; url: string };
+  // 물을 것·중복이 없어 올리지 않았다.
+  nothingToSay?: boolean;
 }
 
 export type FindingStatus =
@@ -112,6 +139,7 @@ export interface AppState {
   config: AppConfig;
   reviews: ReviewRecord[];
   findings: FindingRecord[];
+  issueReviews: IssueReviewRecord[];
   activity: ActivityEntry[];
 }
 
@@ -132,6 +160,9 @@ export const defaultRepoConfig = (repo: string): RepoConfig => ({
   learning: true,
   rulesFiles: [...DEFAULT_RULES_FILES],
   extraRules: '',
+  issues: false,
+  issuePublish: false,
+  issuesSince: '',
 });
 
 export const defaultConfig = (): AppConfig => ({
@@ -158,6 +189,7 @@ const emptyState = (): AppState => ({
   config: defaultConfig(),
   reviews: [],
   findings: [],
+  issueReviews: [],
   activity: [],
 });
 
@@ -211,6 +243,9 @@ export class Store {
       left.createdAt.localeCompare(right.createdAt),
     );
     this.state.findings = byId(this.state.findings, disk.findings);
+    this.state.issueReviews = byId(this.state.issueReviews, disk.issueReviews).sort((left, right) =>
+      left.createdAt.localeCompare(right.createdAt),
+    );
     const seen = new Set(this.state.activity.map((entry) => `${entry.at}|${entry.message}`));
     this.state.activity = [
       ...this.state.activity,
@@ -230,6 +265,7 @@ export class Store {
     this.state.findings = this.state.findings.filter((finding) =>
       keptReviewIds.has(finding.reviewId),
     );
+    this.state.issueReviews = this.state.issueReviews.slice(-MAX_REVIEWS);
     this.state.activity = this.state.activity.slice(-MAX_ACTIVITY);
     mkdirSync(dirname(this.path), { recursive: true });
     const temp = `${this.path}.${process.pid}.tmp`;
@@ -276,6 +312,24 @@ export class Store {
     }));
     this.state.findings.push(...records);
     return records;
+  }
+
+  addIssueReview(
+    input: Pick<IssueReviewRecord, 'repo' | 'number' | 'trigger'>,
+  ): IssueReviewRecord {
+    const record: IssueReviewRecord = {
+      ...input,
+      title: '',
+      id: randomUUID(),
+      createdAt: new Date().toISOString(),
+      status: 'running',
+    };
+    this.state.issueReviews.push(record);
+    return record;
+  }
+
+  issueReviewById(id: string): IssueReviewRecord | undefined {
+    return this.state.issueReviews.find((review) => review.id === id);
   }
 
   reviewById(id: string): ReviewRecord | undefined {
