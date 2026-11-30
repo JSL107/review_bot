@@ -841,6 +841,7 @@ const renderSettings = () => {
       <section class="set-section">
         <details><summary>고급 설정</summary><div class="adv-grid">
           <label class="check" style="grid-column:1/-1"><input type="checkbox" name="fallback" ${c.fallback ? 'checked' : ''}><span>고른 AI 가 실패하면 다른 AI 로 다시 리뷰하기<span class="hint">로그인이 풀렸거나 사용량을 다 썼을 때 다른 AI 로 넘어가요. 답을 기다리다 시간이 넘은 경우는 넘기지 않아요.</span></span></label>
+          <label class="check" style="grid-column:1/-1"><input type="checkbox" name="sound" ${c.sound ? 'checked' : ''}><span>리뷰가 끝나면 효과음 내기<span class="hint">고칠 것 없음, 꼭 고칠 것 있음, 실패마다 소리가 달라요. Mac 에서만 나요.</span></span></label>
           <label>AI 모델 이름 (비우면 기본값)<input type="text" name="modelName" value="${esc(c.modelName)}"></label>
           <label>새 PR 확인 간격 (분)<input type="number" name="sweepIntervalMin" min="1" max="1440" value="${Number(c.sweepIntervalMin)}"></label>
           <label>반응 확인 간격 (분)<input type="number" name="harvestIntervalMin" min="1" max="1440" value="${Number(c.harvestIntervalMin)}"></label>
@@ -883,6 +884,7 @@ const collectSettings = () => {
   settingsDraft.provider = data.get('provider') ?? settingsDraft.provider;
   settingsDraft.modelName = data.get('modelName');
   settingsDraft.fallback = data.get('fallback') === 'on';
+  settingsDraft.sound = data.get('sound') === 'on';
   // 빈 칸을 Number('') === 0 으로 받으면 "0 으로 바꿈" 이 된다. 빈 칸은 NaN 으로 두어 서버가 거절하게 한다.
   for (const key of ['sweepIntervalMin', 'harvestIntervalMin', 'inlineMax', 'timeoutSec']) settingsDraft[key] = String(data.get(key) ?? '').trim() === '' ? NaN : Number(data.get(key));
   form.querySelectorAll('.repo-card').forEach((card) => {
@@ -906,7 +908,7 @@ const changedRepos = () => {
 };
 const settingsChangeCount = () => {
   if (!settingsDraft || !settingsBase) return 0;
-  const globals = ['provider', 'fallback', 'modelName', 'sweepIntervalMin', 'harvestIntervalMin', 'inlineMax', 'timeoutSec'].filter((key) => settingsDraft[key] !== settingsBase[key]).length;
+  const globals = ['provider', 'fallback', 'sound', 'modelName', 'sweepIntervalMin', 'harvestIntervalMin', 'inlineMax', 'timeoutSec'].filter((key) => settingsDraft[key] !== settingsBase[key]).length;
   const removed = settingsBase.repos.filter((old) => !settingsDraft.repos.some((repo) => repo.repo === old.repo)).length;
   return globals + removed + changedRepos().size;
 };

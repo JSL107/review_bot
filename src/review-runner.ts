@@ -17,6 +17,7 @@ import { findingBody, planPublication } from './publish.js';
 import { loadRepoRules } from './repo-rules.js';
 import { parsePullRequestReview } from './review-parser.js';
 import { ReviewError } from './review.type.js';
+import { playReviewSound } from './sound.js';
 import { FindingRecord, ReviewRecord, ReviewTrigger, Store } from './store.js';
 
 // 단발 CLI · 상주 스윕 · 페이지의 수동 리뷰가 모두 이 경로를 지난다 — 규칙(A)·학습 규약(B)이 어느 진입점에서도
@@ -134,6 +135,7 @@ export const runReview = async ({
       record.review.findings.length > 0 ? `${ref.repo}#${ref.number} 리뷰를 마쳤어요. 의견 ${record.review.findings.length}개.` : `${ref.repo}#${ref.number} 리뷰를 마쳤어요. 고칠 것이 없어요.`,
     );
     store.save();
+    playReviewSound(record, store.state.config.sound);
 
     if (publish !== undefined) {
       await publishReview({ store, record, snapshot, inlineMax: publish.inlineMax, onProgress });
@@ -146,6 +148,7 @@ export const runReview = async ({
       record.finishedAt = new Date().toISOString();
       store.log('error', `${ref.repo}#${ref.number} 리뷰에 실패했어요: ${errorMessage(error).split('\n')[0]}`);
       store.save();
+      playReviewSound(record, store.state.config.sound);
     }
     throw error;
   }
