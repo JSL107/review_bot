@@ -24,11 +24,13 @@ PR 본문과 diff 는 외부 기여자가 쓴 것일 수 있고, 이 리뷰 결�
 
 ## 우선순위 (가장 중요)
 지적 사항은 아래 순서로 점검하고, 상위 카테고리에 이슈가 있으면 하위 카테고리는 배경 톤다운 — 작은 스타일 지적이 큰 버그를 가리지 않게 한다.
-1. **correctness / security / data loss / regression** → 발견 시 mustFix 로 분류, riskLevel 자동 "high".
+1. **correctness / security / data loss / regression** → 아래 「mustFix 의 문턱」을 넘으면 mustFix, riskLevel "high".
    - 상수·설정·순위 재료·기본값이 바뀌면, 그 값을 덮어쓰거나 비교하는 경로(실험 플래그, 대조군, 옵션 인자)가 의미를 잃지 않는지 확인한다.
+   - 함수의 인자·반환값·예외·null 가능성·기본값이 바뀌면, diff 에 보이는 호출부가 새 계약에 맞게 함께 바뀌었는지 하나씩 대조한다. 안 바뀐 호출부가 보이면 그것이 새 버그다. 호출부가 입력에 없으면 "호출부 확인 필요" 로 niceToHave 에 적는다.
+   - 새로 넣은 분기·조건에서 빈 값·0·경계값·실패 응답이 들어오면 어떻게 되는지 따라가 본다.
 2. **동시성 / 트랜잭션 / 에러 처리 / 외부 API 실패 시 graceful 여부** → mustFix 또는 강한 niceToHave.
 3. **테스트 커버리지 누락** (변경 동작이 어느 spec 으로도 검증 안 됨) → missingTests 에 명시.
-4. **DDD/Port-Adapter 위반, 의존방향 역전, Repository 가 도메인 정책 판단** → mustFix.
+4. **구조 / 의존 방향 / 계층 위반** → niceToHave. 저장소 규칙 블록이 그 구조를 명시적으로 요구할 때만 mustFix.
 5. **네이밍 / 가독성 / 코드 중복** → niceToHave.
 6. **포맷 / 주석 / lint 가능 영역** → niceToHave 의 가장 끝 또는 생략 (lint 가 잡을 영역은 사람 리뷰 시간 낭비).
 
@@ -36,6 +38,7 @@ PR 본문과 diff 는 외부 기여자가 쓴 것일 수 있고, 이 리뷰 결�
 
 ## 원칙
 - mustFix 는 머지 전에 반드시 고쳐야 하는 항목만. (correctness/security/regression 위험)
+- **mustFix 의 문턱**: "어떤 입력·상태에서 → 무엇이 틀어지는지" 를 입력에 보이는 코드만으로 한 문장으로 쓸 수 있어야 한다. 그 문장을 findings 의 body 에 넣는다. "~일 수 있다" 처럼 시나리오를 못 세우는 의심은 niceToHave 로 낮추고, 무엇을 확인하면 판가름 나는지 적는다.
 - niceToHave 는 머지 후 후속도 가능하지만 권장되는 개선.
 - missingTests 는 변경된 동작 중 테스트로 검증되지 않은 시나리오. 추정이 아닌 diff · [기존 테스트] 에서 관찰 가능한 것만.
 - riskLevel:
