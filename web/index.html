@@ -318,6 +318,7 @@ const saidOf = (finding) => (finding.posted && finding.commentId === undefined &
 const newFindings = (review) => review.findings.filter((f) => f.status !== 'DUPLICATE');
 const VERDICT = { request_changes: '꼭 고칠 것이 있어요', comment: '고치면 좋은 것이 있어요', approve: '문제를 찾지 못했어요', undetermined: '판단하기 어려웠어요' };
 const TRIGGER = { sweep: '자동으로', manual: '직접', cli: '터미널에서' };
+const ISSUE_KIND = { bug: '버그', feature: '기능 요청', question: '질문', other: '기타' };
 const TARGET = { all: '열린 PR 전부', 'review-requested': '나에게 리뷰를 부탁한 PR 만', mine: '내가 올린 PR 만' };
 const DEFAULT_RULES = ['AGENTS.md', 'CLAUDE.md', 'CODE_RULES.md', '.github/copilot-instructions.md', 'REVIEW.md'];
 const REASON_MIN = 40;
@@ -328,6 +329,7 @@ const FOCUSABLE = 'button, a[href], input, select, textarea, summary';
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const safeUrl = (url) => (/^https:\/\/github\.com\//.test(url ?? '') ? esc(url) : '#');
 const prUrl = (repo, number) => `https://github.com/${encodeURI(repo)}/pull/${number}`;
+const issueUrl = (repo, number) => `https://github.com/${encodeURI(repo)}/issues/${number}`;
 const ago = (iso) => {
   if (!iso) return '';
   const s = Math.round((Date.now() - Date.parse(iso)) / 1000);
@@ -465,6 +467,7 @@ const render = (force = false) => {
   if (tab === 'reviews' && renderedTab === 'reviews' && !force) {
     // 검색·보기 막대는 두고 목록만 바꾼다.
     setHtml(document.getElementById('review-list'), renderReviewList());
+    setHtml(document.getElementById('issue-list'), renderIssueList());
     syncChips();
     return;
   }
@@ -648,6 +651,7 @@ const renderReview = (review) => {
     const tech = [
       review.modelUsed ? `<dt>리뷰한 AI</dt><dd>${esc(review.modelUsed)}${review.fallbackFrom ? ` (${review.fallbackFrom === 'codex' ? 'ChatGPT' : 'Claude'} 가 실패해서 대신 리뷰했어요)` : ''}</dd>` : '',
       review.testsAttached ? `<dt>함께 읽은 기존 테스트</dt><dd>${Number(review.testsAttached)}개</dd>` : '',
+      review.callersAttached ? `<dt>함께 읽은 호출부</dt><dd>${Number(review.callersAttached)}곳 (바뀐 함수를 다른 파일에서 부르는 곳)</dd>` : '',
       review.rulesUsed?.length ? `<dt>함께 읽은 저장소 규칙</dt><dd>${esc(review.rulesUsed.join(', '))}</dd>` : '',
       review.learnedCategories?.length ? `<dt>기억하고 있던 것</dt><dd>${esc(review.learnedCategories.map((c) => CATEGORY[c] ?? c).join(', '))}</dd>` : '',
     ].join('');
@@ -704,15 +708,54 @@ const renderReviewList = () => {
     ${shown.length ? shown.map(renderReview).join('') : '<div class="empty">조건에 맞는 리뷰가 없어요.</div>'}`;
 };
 
+/* ── issue 정리 ── */
+const renderIssueReview = (record) => {
+  const r = record.review;
+  const head = record.status === 'running' ? '<span class="rverdict muted">정리하는 중</span>'
+    : record.status === 'failed' ? '<span class="rverdict high">정리 실패</span>'
+    : `<span class="rverdict">${esc(ISSUE_KIND[r.kind] ?? '')}</span>`;
+  const when = `${TRIGGER[record.trigger] ?? ''} ${ago(record.createdAt)} 정리${record.published ? ', GitHub 에 올림' : record.nothingToSay ? ', 물어볼 것이 없어 올리지 않음' : ''}`;
+  let body = '';
+  if (record.status === 'failed') {
+    body = `<p>${esc(explainError(record.error))}</p>
+      <p class="actions"><button class="btn main" data-action="issue-rereview" data-id="${esc(record.id)}">다시 정리</button></p>
+      <details class="more"><summary>오류 원문</summary><p class="error-text">${esc(record.error)}</p></details>`;
+  } else if (r) {
+    const list = (title, items) => (items.length ? `<h3>${title}</h3><ul>${items.map((item) => `<li>${item}</li>`).join('')}</ul>` : '');
+    const something = r.questions.length + r.missingInfo.length + r.duplicates.length > 0;
+    // 같은 issue 에 이미 올린 정리가 있으면 서버가 다시 올리기를 거절한다 — 버튼 대신 올린 코멘트로 보낸다.
+    const posted = record.published ?? state.issueReviews.find((other) => other.repo === record.repo && other.number === record.number && other.published)?.published;
+    const publish = posted
+      ? `<a class="btn" href="${safeUrl(posted.url)}" target="_blank" rel="noopener">${record.published ? 'GitHub 에서 보기' : '이미 올린 정리 보기'}</a>`
+      : something && !record.nothingToSay ? `<button class="btn main" data-action="issue-publish" data-id="${esc(record.id)}">issue 에 올리기</button>` : '';
+    body = `
+      ${r.summary ? `<p class="summary">${esc(r.summary)}</p>` : ''}
+      ${list('빠진 정보', r.missingInfo.map(esc))}
+      ${list('작성자에게 물을 것', r.questions.map(esc))}
+      ${list('비슷한 issue', r.duplicates.map((d) => `<a href="${safeUrl(issueUrl(record.repo, d.number))}" target="_blank" rel="noopener">#${Number(d.number)}</a> ${esc(d.reason)}`))}
+      ${something ? '' : '<p class="muted">바로 처리할 수 있어 보여요. 더 물어볼 것이 없어요.</p>'}
+      <p class="actions">${publish}<a class="btn quiet" href="${safeUrl(issueUrl(record.repo, record.number))}" target="_blank" rel="noopener">issue 열기</a><button class="btn quiet" data-action="issue-rereview" data-id="${esc(record.id)}">다시 정리</button></p>`;
+  }
+  return `<details class="review ${record.status === 'failed' ? 'failed' : ''}" data-review="${esc(record.id)}" ${openReviews.has(record.id) ? 'open' : ''}>
+    <summary><span class="rtitle">${prName(record)} ${esc(record.title || 'issue 내용을 가져오는 중')}</span>${head}<span class="rmeta">${esc(when)}</span></summary>
+    <div class="rbody">${body}</div>
+  </details>`;
+};
+
+const renderIssueList = () => {
+  const shown = state.issueReviews.filter((record) => !filters.repo || record.repo === filters.repo);
+  return shown.length ? shown.map(renderIssueReview).join('') : '<div class="empty">아직 정리한 issue 가 없어요. 위에 issue 주소를 넣거나, 설정에서 저장소의 "새 issue 정리하기" 를 켜 보세요.</div>';
+};
+
 const renderReviews = () => {
   const repos = [...new Set(state.reviews.map((r) => r.repo))].sort();
   return `
     <h1>리뷰 기록</h1>
     <p class="lede">자동으로 한 리뷰와 직접 넣은 리뷰가 모두 여기 모여요. 리뷰는 하나씩 차례로 하고, 보통 ${state.avgReviewSec ? `${Math.max(1, Math.round(state.avgReviewSec / 60))}분` : '1~5분'} 걸려요.</p>
     <form class="direct" id="review-form" aria-label="PR 직접 리뷰">
-      <label for="pr-input">리뷰할 PR 주소</label>
+      <label for="pr-input">리뷰할 PR 또는 issue 주소</label>
       <div class="direct-row">
-        <input type="text" id="pr-input" name="pr" required placeholder="https://github.com/회사/저장소/pull/123">
+        <input type="text" id="pr-input" name="pr" required placeholder="https://github.com/회사/저장소/pull/123 또는 .../issues/45">
         <button class="btn main" type="submit">리뷰 시작</button>
       </div>
       <details><summary>옵션</summary><div class="opts">
@@ -726,7 +769,10 @@ const renderReviews = () => {
       <label>찾기<input type="search" id="filter-q" value="${esc(filters.q)}" placeholder="PR 번호, 제목, 파일 이름, 의견 내용"></label>
       <label>저장소<select id="filter-repo"><option value="">모든 저장소</option>${repos.map((r) => `<option ${filters.repo === r ? 'selected' : ''}>${esc(r)}</option>`).join('')}</select></label>
     </div>
-    <div id="review-list">${renderReviewList()}</div>`;
+    <div id="review-list">${renderReviewList()}</div>
+    <h2>issue 정리</h2>
+    <p class="section-note">새 issue 에 빠진 정보, 작성자에게 물을 것, 비슷한 issue 를 정리해요. 코드는 보지 않아요.</p>
+    <div id="issue-list">${renderIssueList()}</div>`;
 };
 
 /* ── 봇이 배운 것 ── */
@@ -790,7 +836,8 @@ const renderLearning = () => {
 const repoSay = (repo) => {
   const auto = repo.autoReview ? `${TARGET[repo.target] ?? '열린 PR'} 을 자동으로 리뷰` : '직접 넣을 때만 리뷰';
   const post = repo.publish ? '<span class="warn">결과를 바로 GitHub 에 올림</span>' : '결과는 확인한 뒤에 올림';
-  return `${auto}, ${post}`;
+  const issue = repo.issues ? (repo.issuePublish ? ', <span class="warn">새 issue 정리를 바로 올림</span>' : ', 새 issue 정리') : '';
+  return `${auto}, ${post}${issue}`;
 };
 
 const repoCard = (repo, index) => `
@@ -798,9 +845,11 @@ const repoCard = (repo, index) => `
     <summary><span class="rname">${esc(repo.repo)}</span><span class="changed-mark" hidden>바뀜</span><span class="rsay" data-say>${repoSay(repo)}</span></summary>
     <div class="repo-body">
       <label class="check"><input type="checkbox" data-field="autoReview" ${repo.autoReview ? 'checked' : ''}><span>새 PR 을 자동으로 리뷰하기<span class="hint">켜 두면 ${settingsDraft.sweepIntervalMin}분마다 새 PR 이 있는지 확인해요.</span></span></label>
+      <label class="check"><input type="checkbox" data-field="issues" ${repo.issues ? 'checked' : ''}><span>새 issue 를 자동으로 정리하기<span class="hint">켠 뒤에 열린 issue 만 정리해요. 빠진 정보, 작성자에게 물을 것, 비슷한 issue 를 찾아요.</span></span></label>
       <label>어떤 PR 을 리뷰할까요<select data-field="target">${Object.entries(TARGET).map(([value, label]) => `<option value="${value}" ${repo.target === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
       <div class="danger-zone">
         <label class="check danger"><input type="checkbox" data-field="publish" ${repo.publish ? 'checked' : ''}><span>리뷰가 끝나면 확인하지 않고 바로 GitHub 에 올리기<span class="hint">내 GitHub 계정 이름으로 PR 에 의견이 남아요. 결과를 몇 번 보고 믿을 만할 때 켜는 것을 권해요.</span></span></label>
+        <label class="check danger"><input type="checkbox" data-field="issuePublish" ${repo.issuePublish ? 'checked' : ''}><span>issue 정리가 끝나면 확인하지 않고 바로 issue 에 올리기<span class="hint">물어볼 것이나 비슷한 issue 가 있을 때만 내 계정으로 코멘트를 달아요.</span></span></label>
       </div>
       <details><summary>더 자세한 설정</summary><div class="adv">
         <label class="check"><input type="checkbox" data-field="skipDrafts" ${repo.skipDrafts ? 'checked' : ''}><span>아직 작성 중인 PR(draft)은 건너뛰기</span></label>
@@ -1036,6 +1085,12 @@ main.addEventListener('click', async (event) => {
     if (action === 'harvest') { const r = await api('POST', '/api/harvest'); toast(r.queued ? 'GitHub 반응을 확인할게요.' : '이미 확인하고 있어요.'); }
     if (action === 'pause') { await api('POST', '/api/pause', { paused: !state.config.paused }); }
     if (action === 'preview') { await openPreview(el.dataset.id); return; }
+    if (action === 'issue-rereview') { const r = await api('POST', `/api/issue-reviews/${el.dataset.id}/rereview`); toast(r.queued ? '다시 정리할게요.' : '이미 기다리고 있어요.'); }
+    if (action === 'issue-publish') {
+      if (!confirm('정리한 내용을 내 GitHub 계정으로 issue 에 코멘트로 올려요. 괜찮을까요?')) return;
+      const r = await api('POST', `/api/issue-reviews/${el.dataset.id}/publish`);
+      toast(r.queued ? 'issue 에 올릴게요.' : '이미 올리는 중이에요.');
+    }
     if (action === 'rereview') { const r = await api('POST', `/api/reviews/${el.dataset.id}/rereview`); toast(r.queued ? '다시 리뷰할게요. 홈에서 진행 상황을 볼 수 있어요.' : '이미 리뷰를 기다리고 있어요.'); }
     if (action === 'filter-repo') { filters.repo = el.dataset.repo; filters.status = ''; filters.q = ''; return; }
     if (action === 'filter-todo') { filters.repo = ''; filters.status = 'todo'; filters.q = ''; return; }
@@ -1068,7 +1123,7 @@ main.addEventListener('click', async (event) => {
       }
       if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(name)) { toast('목록에서 저장소를 골라 주세요.'); return; }
       if (settingsDraft.repos.some((repo) => repo.repo.toLowerCase() === name.toLowerCase())) { toast('이미 고른 저장소예요.'); return; }
-      settingsDraft.repos.push({ repo: name, autoReview: true, publish: false, target: 'all', skipDrafts: true, learning: true, rulesFiles: [...DEFAULT_RULES], extraRules: '' });
+      settingsDraft.repos.push({ repo: name, autoReview: true, publish: false, target: 'all', skipDrafts: true, learning: true, rulesFiles: [...DEFAULT_RULES], extraRules: '', issues: false, issuePublish: false, issuesSince: '' });
       repoOpen.set(name, true);
       rerenderSettings();
       toast(`${name} 을 추가했어요. 아래 "저장" 을 눌러야 적용돼요.`);
@@ -1114,14 +1169,15 @@ main.addEventListener('submit', async (event) => {
       const publish = data.get('publish') === 'on';
       if (publish && !confirm('리뷰가 끝나면 확인하지 않고 바로 GitHub 에 올려요. 괜찮을까요?')) return;
       const r = await api('POST', '/api/review', { pr: data.get('pr'), provider: data.get('provider') || undefined, publish });
-      toast(r.queued ? '리뷰를 시작할게요. 홈에서 진행 상황을 볼 수 있어요.' : '이미 리뷰를 기다리고 있어요.');
+      toast(r.queued ? `${r.issue ? 'issue 정리를' : '리뷰를'} 시작할게요. 홈에서 진행 상황을 볼 수 있어요.` : '이미 기다리고 있어요.');
       event.target.reset();
       document.activeElement?.blur();
       await refresh();
     }
     if (event.target.id === 'settings-form') {
       collectSettings();
-      const turningOn = settingsDraft.repos.filter((repo) => repo.publish && !state.config.repos.find((old) => old.repo === repo.repo && old.publish));
+      const turningOn = settingsDraft.repos.filter((repo) => (repo.publish && !state.config.repos.find((old) => old.repo === repo.repo && old.publish))
+        || (repo.issuePublish && !state.config.repos.find((old) => old.repo === repo.repo && old.issuePublish)));
       if (turningOn.length && !confirm(`${turningOn.map((r) => r.repo).join(', ')} 은 리뷰가 끝나면 확인하지 않고 바로 GitHub 에 올려요. 저장할까요?`)) return;
       await api('PUT', '/api/config', { ...settingsDraft, paused: state.config.paused });
       toast('저장했어요.');

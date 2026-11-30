@@ -6,7 +6,9 @@ import { parseArgs, styleText } from 'node:util';
 import { formatReview } from './format.js';
 import { listCandidatePullRequests } from './github.js';
 import { ModelProvider } from './model.js';
-import { parsePrReference } from './pr-reference.js';
+import { formatIssueComment } from './issue-review.js';
+import { isIssueTarget, publishIssueReview, runIssueReview } from './issue-runner.js';
+import { parsePrReference, parseTargetReference } from './pr-reference.js';
 import { DEFAULT_INLINE_MAX, planPublication } from './publish.js';
 import { publishReview, runReview } from './review-runner.js';
 import { PullRequestReview, ReviewError } from './review.type.js';
@@ -18,6 +20,7 @@ const HELP = `pr-review — codex / claude CLI 로 GitHub PR 을 리뷰한다
   pr-review [PR] [옵션]
 
   PR      https://github.com/owner/repo/pull/123 또는 owner/repo#123
+          issue 주소(.../issues/45)나 issue 번호를 주면 issue 를 정리한다(빠진 정보·물을 것·비슷한 issue)
           생략하면 리뷰 요청·내 PR 목록에서 고른다(터미널일 때)
 
 옵션
@@ -113,7 +116,8 @@ const main = async (): Promise<void> => {
   if (rawRef === undefined) {
     throw new ReviewError('PR 을 지정하세요. 예: pr-review owner/repo#123 (도움말: --help)');
   }
-  const ref = parsePrReference(rawRef);
+  const target = parseTargetReference(rawRef);
+  const ref = { repo: target.repo, number: target.number };
 
   const provider: ModelProvider =
     values.model !== undefined
@@ -135,7 +139,7 @@ const main = async (): Promise<void> => {
           message: '결과를 어디로 낼까요',
           choices: [
             { name: '터미널에만 출력', value: false },
-            { name: 'PR 리뷰 코멘트로 게시 (게시 전 한 번 더 확인)', value: true },
+            { name: 'GitHub 에 코멘트로 게시 (게시 전 한 번 더 확인)', value: true },
           ],
         })
       : false);
@@ -148,6 +152,37 @@ const main = async (): Promise<void> => {
     (values.timeout === undefined ? 600 : parsePositiveInt(values.timeout, '--timeout')) * 1000;
 
   const store = new Store();
+  if (await isIssueTarget(target)) {
+    const issueRecord = await runIssueReview({
+      store,
+      ref,
+      trigger: 'cli',
+      provider,
+      modelName: values['model-name'],
+      timeoutMs,
+      fallback: values.fallback,
+      onProgress: log,
+    });
+    const issueReview = issueRecord.review;
+    if (issueReview === undefined) {
+      return;
+    }
+    process.stdout.write(
+      values.json === true
+        ? `${JSON.stringify({ issue: `${ref.repo}#${ref.number}`, modelUsed: issueRecord.modelUsed, review: issueReview }, null, 2)}\n`
+        : `${ref.repo}#${ref.number} ${issueRecord.title}\n${issueReview.summary}\n\n${formatIssueComment(issueReview)}\n`,
+    );
+    if (!publish) {
+      return;
+    }
+    if (values.yes !== true && !(interactive && (await confirm({ message: `${ref.repo}#${ref.number} issue 에 올릴까요?`, default: false })))) {
+      log('올리지 않았습니다. 비대화형에서 올리려면 --yes 를 붙이세요.');
+      return;
+    }
+    const posted = await publishIssueReview({ store, record: issueRecord });
+    log(posted === 'posted' ? `올림: ${issueRecord.published?.url ?? ''}` : '물어볼 것이 없어서 올리지 않았어요.');
+    return;
+  }
   const { record, snapshot } = await runReview({
     store,
     ref,

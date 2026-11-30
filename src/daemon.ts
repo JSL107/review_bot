@@ -1,4 +1,5 @@
-import { listOpenPullRequests } from './github.js';
+import { listIssues, listOpenPullRequests } from './github.js';
+import { publishIssueReview, runIssueReview } from './issue-runner.js';
 import { harvest } from './learning.js';
 import { ModelProvider } from './model.js';
 import { ParsedPrReference } from './pr-reference.js';
@@ -20,6 +21,14 @@ type Job =
       headShaHint?: string;
     }
   | { kind: 'publish'; reviewId: string }
+  | {
+      kind: 'issue-review';
+      ref: ParsedPrReference;
+      trigger: 'sweep' | 'manual';
+      publish: boolean;
+      provider?: ModelProvider;
+    }
+  | { kind: 'issue-publish'; id: string }
   | { kind: 'sweep' }
   | { kind: 'harvest' };
 
@@ -35,6 +44,8 @@ export interface DaemonStatus {
   nextHarvestAt?: string;
 }
 
+// 새 issue 를 찾을 때 보는 열린 issue 수. 켠 날짜 이후로 좁혀 찾으므로 오래 꺼져 있어도 밀려나지 않는다.
+const ISSUE_SWEEP_LIMIT = 100;
 // 같은 커밋에서 이 횟수만큼 실패하면 스윕이 더 붙잡지 않는다 (새 push 가 오면 다시 본다).
 const MAX_FAILURES_PER_COMMIT = 2;
 const TICK_MS = 30_000;
@@ -45,6 +56,10 @@ const describe = (job: Job): string => {
       return `${job.ref.repo}#${job.ref.number} 리뷰${job.publish ? '하고 바로 올리기' : ''}`;
     case 'publish':
       return '리뷰 결과 올리기';
+    case 'issue-review':
+      return `${job.ref.repo}#${job.ref.number} issue 정리${job.publish ? '하고 바로 올리기' : ''}`;
+    case 'issue-publish':
+      return 'issue 정리 올리기';
     case 'sweep':
       return '새 PR 확인';
     case 'harvest':
@@ -67,9 +82,26 @@ export class Daemon {
   constructor(private readonly store: Store) {}
 
   start(): void {
+    this.recoverInterrupted();
     // 켜자마자 한 번 돌지 않고 첫 틱을 기다리면 "켰는데 아무 일도 없다" 로 보인다.
     this.tick();
     this.timer = setInterval(() => this.tick(), TICK_MS);
+  }
+
+  // 앱이 꺼지는 바람에 'running' 으로 남은 기록을 실패로 돌린다 — 남겨 두면 스윕이 처리된 것으로 보고 다시 보지 않는다.
+  private recoverInterrupted(): void {
+    let recovered = 0;
+    for (const record of [...this.store.state.reviews, ...this.store.state.issueReviews]) {
+      if (record.status === 'running') {
+        record.status = 'failed';
+        record.error = '앱이 꺼져서 중단됐어요.';
+        recovered += 1;
+      }
+    }
+    if (recovered > 0) {
+      this.store.log('warn', `앱이 꺼져서 중단된 리뷰 ${recovered}개를 실패로 정리했어요. 다음 확인 때 다시 봐요.`);
+      this.store.save();
+    }
   }
 
   stop(): void {
@@ -138,7 +170,7 @@ export class Daemon {
         await this.run(job);
       } catch (error: unknown) {
         // runReview 는 스스로 기록을 남긴다. 나머지만 여기서 남긴다.
-        if (job.kind !== 'review') {
+        if (job.kind !== 'review' && job.kind !== 'issue-review') {
           this.store.log('error', `${describe(job)}에 실패했어요: ${errorMessage(error)}`);
           this.store.save();
         }
@@ -185,6 +217,28 @@ export class Daemon {
         });
         return;
       }
+      case 'issue-review':
+        await runIssueReview({
+          store: this.store,
+          ref: job.ref,
+          trigger: job.trigger,
+          provider: job.provider ?? config.provider,
+          modelName: job.provider === undefined ? config.modelName : undefined,
+          timeoutMs: config.timeoutSec * 1000,
+          publish: job.publish,
+          onProgress: (message) => {
+            this.step = message;
+          },
+        });
+        return;
+      case 'issue-publish': {
+        const record = this.store.issueReviewById(job.id);
+        if (record === undefined) {
+          throw new Error('issue 정리를 찾을 수 없습니다.');
+        }
+        await publishIssueReview({ store: this.store, record });
+        return;
+      }
       case 'sweep':
         await this.sweep();
         return;
@@ -199,6 +253,33 @@ export class Daemon {
         return;
       }
     }
+  }
+
+  // issues 를 켠 뒤에 열린 issue 만, 한 번씩 정리한다. 본문을 고쳐도 다시 보지 않는다.
+  private async sweepIssues(): Promise<number> {
+    let queued = 0;
+    for (const repoConfig of this.store.state.config.repos.filter((repo) => repo.issues && repo.issuesSince)) {
+      let issues;
+      try {
+        issues = await listIssues(repoConfig.repo, 'open', ISSUE_SWEEP_LIMIT, repoConfig.issuesSince);
+      } catch (error: unknown) {
+        this.store.log('warn', `${repoConfig.repo} 의 issue 목록을 가져오지 못했어요: ${errorMessage(error)}`);
+        continue;
+      }
+      for (const issue of issues.filter((candidate) => Date.parse(candidate.createdAt) >= Date.parse(repoConfig.issuesSince))) {
+        const before = this.store.state.issueReviews.filter(
+          (review) => review.repo.toLowerCase() === repoConfig.repo.toLowerCase() && review.number === issue.number,
+        );
+        if (before.some((review) => review.status !== 'failed') || before.length >= MAX_FAILURES_PER_COMMIT) {
+          continue;
+        }
+        const ref = { repo: repoConfig.repo, number: issue.number };
+        if (this.enqueue({ kind: 'issue-review', ref, trigger: 'sweep', publish: repoConfig.issuePublish })) {
+          queued += 1;
+        }
+      }
+    }
+    return queued;
   }
 
   // 이미 본 커밋은 건너뛴다. 새 push(다른 headSha)면 다시 리뷰한다.
@@ -243,7 +324,8 @@ export class Daemon {
         }
       }
     }
-    this.store.log('info', queued > 0 ? `새 PR 확인: 저장소 ${repos.length}곳에서 리뷰할 PR ${queued}개를 찾았어요.` : `새 PR 확인: 저장소 ${repos.length}곳, 새로 리뷰할 PR 은 없어요.`);
+    queued += await this.sweepIssues();
+    this.store.log('info', queued > 0 ? `새 PR·issue 확인: 리뷰할 것 ${queued}개를 찾았어요.` : `새 PR·issue 확인: 새로 리뷰할 것은 없어요.`);
     this.store.save();
   }
 }

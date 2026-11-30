@@ -21,9 +21,11 @@ export const soundFor = (record: ReviewRecord): ReviewSound => {
 };
 
 // 소리는 부가 기능이라 실패해도 리뷰 흐름을 막지 않는다. afplay 가 없는 Linux 에서는 조용히 넘어간다.
-export const playReviewSound = (record: ReviewRecord, enabled: boolean): void => {
+export const playSound = (sound: ReviewSound, enabled: boolean): void => {
   if (!enabled || process.platform !== 'darwin') {
     return;
   }
-  execFile('afplay', [`${SOUND_DIR}/${SOUND_FILE[soundFor(record)]}`], () => {});
+  execFile('afplay', [`${SOUND_DIR}/${SOUND_FILE[sound]}`], () => {});
 };
+
+export const playReviewSound = (record: ReviewRecord, enabled: boolean): void => playSound(soundFor(record), enabled);
